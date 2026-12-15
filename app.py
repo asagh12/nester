@@ -1,57 +1,66 @@
+
 import os, time, threading, requests
-from flask import Flask, jsonify, render_template_string
+from flask import Flask, jsonify, request, render_template_string
 from datetime import datetime
 
 app = Flask(__name__)
 
 COINS = ["BTC","ETH","SOL","XRP","DOGE","ADA","AVAX","LINK","DOT","MATIC","LTC","BCH","ATOM","NEAR","APT","ARB","OP","PEPE","SHIB","LUNC","ZIL","TRX","XLM","VET","ALGO","FIL","HBAR","ICP","EGLD","SAND","MANA","AXS","GALA","CHZ","FLOW","KAVA","THETA","XTZ","EOS","AAVE","MKR","SNX","COMP","UNI","SUSHI","CRV","LDO","RNDR","FET","AGIX","OCEAN","INJ","SEI","SUI","TIA","STX","IMX","GRT","ENJ","BAT","ZRX","1INCH","BAL","YFI","ZEC","DASH","XMR","ETC","KAS","RUNE","LUNA","USTC","BONK","WIF","FLOKI","BABYDOGE","JASMY","HOT","ONE","CELO","IOTA","WAVES","QTUM","OMG","ANKR","SKL","STORJ","DENT","WIN","BTT","SUN","JST","NKN","SC","DGB","RVN","KSM"]
 FEE_TOTAL = 0.2
+MIN_NET = 0.3
 
-state = {"opportunities": [], "last_check": "", "prices": {}}
+state = {"balance": 1000.0, "trades": [], "wins": 0, "last_check": "", "opportunities": [], "top_gaps": [], "max_per_trade": 200.0}
 lock = threading.Lock()
 
-def get_binance(symbol):
+def get_binance(s):
     try:
-        r = requests.get(f"https://api.binance.com/api/v3/ticker/price?symbol={symbol}USDT", timeout=5)
+        r = requests.get(f"https://api.binance.com/api/v3/ticker/price?symbol={s}USDT", timeout=5)
         return float(r.json()["price"])
     except: return None
-
-def get_bybit(symbol):
+def get_bybit(s):
     try:
-        r = requests.get(f"https://api.bybit.com/v5/market/tickers?category=spot&symbol={symbol}USDT", timeout=5)
+        r = requests.get(f"https://api.bybit.com/v5/market/tickers?category=spot&symbol={s}USDT", timeout=5)
         return float(r.json()["result"]["list"][0]["lastPrice"])
     except: return None
-
-def get_kucoin(symbol):
+def get_kucoin(s):
     try:
-        r = requests.get(f"https://api.kucoin.com/api/v1/market/orderbook/level1?symbol={symbol}-USDT", timeout=5)
+        r = requests.get(f"https://api.kucoin.com/api/v1/market/orderbook/level1?symbol={s}-USDT", timeout=5)
         return float(r.json()["data"]["price"])
     except: return None
 
 def watcher():
     while True:
         try:
-            opps = []
-            prices = {}
+            all_gaps = []
+            best = None
             for coin in COINS:
-                b = get_binance(coin)
-                y = get_bybit(coin)
-                k = get_kucoin(coin)
+                b = get_binance(coin); y = get_bybit(coin); k = get_kucoin(coin)
                 if not b or not y or not k: continue
-                prices[coin] = {"Binance": b, "Bybit": y, "KuCoin": k}
                 ex = {"Binance": b, "Bybit": y, "KuCoin": k}
                 for buy_ex, buy_p in ex.items():
                     for sell_ex, sell_p in ex.items():
                         if buy_ex == sell_ex: continue
                         gap = (sell_p - buy_p) / buy_p * 100
                         net = round(gap - FEE_TOTAL, 4)
-                        if net > 0.3:
-                            opps.append({"time": datetime.now().strftime("%I:%M %p"), "coin": coin, "buy": buy_ex, "sell": sell_ex, "buy_price": buy_p, "sell_price": sell_p, "gap": round(gap, 4), "net": net})
-            opps = sorted(opps, key=lambda x: x["net"], reverse=True)[:20]
+                        all_gaps.append({"coin": coin, "buy": buy_ex, "sell": sell_ex, "buy_price": buy_p, "sell_price": sell_p, "gap": round(gap,4), "net": net})
+                        if net > MIN_NET:
+                            if not best or net > best["net"]:
+                                best = {"coin": coin, "buy": buy_ex, "sell": sell_ex, "buy_price": buy_p, "sell_price": sell_p, "gap": round(gap,4), "net": net}
+            all_gaps = sorted(all_gaps, key=lambda x: x["net"], reverse=True)
             with lock:
-                state["opportunities"] = opps
-                state["prices"] = prices
+                state["top_gaps"] = all_gaps[:10]
                 state["last_check"] = datetime.now().strftime("%I:%M:%S %p")
+                # PAPER TRADE - only 1 best per cycle, with REAL prices
+                if best and state["balance"] >= state["max_per_trade"]:
+                    amount = float(state["max_per_trade"])
+                    profit = round(amount * best["net"] / 100, 2)
+                    state["balance"] = round(state["balance"] + profit, 2)
+                    state["wins"] += 1
+                    trade = {"time": datetime.now().strftime("%m/%d %I:%M %p"), "coin": best["coin"], "buy": best["buy"], "sell": best["sell"], "buy_price": best["buy_price"], "sell_price": best["sell_price"], "net": best["net"], "amount": amount, "profit": profit, "balance": state["balance"]}
+                    state["trades"].insert(0, trade)
+                    state["trades"] = state["trades"][:100]
+                    state["opportunities"] = [trade]
+                    print(f"PAPER TRADE {best['coin']} Net {best['net']}% Profit ${profit} Bal ${state['balance']}")
         except Exception as e:
             print("Watcher error:", e)
         time.sleep(30)
@@ -64,16 +73,24 @@ HTML = """
 <style>body{font-family:Arial;background:#0f172a;color:white;padding:15px}
 .card{background:#1e293b;padding:15px;border-radius:12px;margin-bottom:15px}
 table{width:100%;border-collapse:collapse}th,td{padding:8px;border-bottom:1px solid #334155;text-align:left;font-size:13px}
-.green{color:#22c55e}</style></head><body>
-<h2>🤖 NESTER — Real Price Watcher — 100 Coins — Stage 1</h2>
-<div class="card"><b>Last Check: <span id="lc"></span> | Real Opportunities (Net > 0.3% after fees): <span id="count"></span></b><br>
-<small>Binance vs Bybit vs KuCoin — 100 coins — NO trades yet, only watching real prices.</small></div>
-<div class="card"><table><thead><tr><th>Time</th><th>Coin</th><th>Buy</th><th>Sell</th><th>Gap %</th><th>Net %</th></tr></thead><tbody id="rows"></tbody></table></div>
+.green{color:#22c55e}input{padding:8px;border-radius:8px;border:none;width:100px}button{padding:10px 15px;border:none;border-radius:8px;background:#22c55e;color:white;font-weight:bold}</style></head><body>
+<h2>🤖 NESTER — Stage 2 — Real Paper Trading — 100 Coins</h2>
+<div class="card"><b>Paper Balance: $<span id="bal"></span> | Trades: <span id="tc"></span> | Wins: <span id="w"></span> | Profit: $<span id="p"></span> | Last Check: <span id="lc"></span></b><br>
+<small>Real prices from Binance vs Bybit vs KuCoin. Fake money only. Trades only when Net > 0.3% after fees.</small><br><br>
+Max per trade: $ <input id="max" type="number"> <button onclick="save()">Save</button></div>
+<div class="card"><h3>Top 10 Real Gaps Right Now (even if too small to trade)</h3><table><thead><tr><th>Coin</th><th>Buy</th><th>Sell</th><th>Gap %</th><th>Net %</th></tr></thead><tbody id="gaps"></tbody></table></div>
+<div class="card"><h3>Paper Trades (Real Prices)</h3><table><thead><tr><th>Time</th><th>Coin</th><th>Buy</th><th>Sell</th><th>Net %</th><th>Amount</th><th>Profit</th><th>Balance</th></tr></thead><tbody id="rows"></tbody></table></div>
 <script>
 async function load(){let r=await fetch('/api/state');let d=await r.json();
+document.getElementById('bal').innerText=d.balance.toFixed(2);
+document.getElementById('tc').innerText=d.trades.length;
+document.getElementById('w').innerText=d.wins;
+document.getElementById('p').innerText=(d.balance-1000).toFixed(2);
 document.getElementById('lc').innerText=d.last_check;
-document.getElementById('count').innerText=d.opportunities.length;
-document.getElementById('rows').innerHTML=d.opportunities.length?d.opportunities.map(o=>`<tr><td>${o.time}</td><td>${o.coin}</td><td>${o.buy} $${o.buy_price}</td><td>${o.sell} $${o.sell_price}</td><td>${o.gap}%</td><td class="green">${o.net}%</td></tr>`).join(''):'<tr><td colspan=6>No real opportunity yet — gap too small after fees. Na normal.</td></tr>';}
+document.getElementById('max').value=d.max_per_trade;
+document.getElementById('gaps').innerHTML=d.top_gaps.map(g=>`<tr><td>${g.coin}</td><td>${g.buy} $${g.buy_price}</td><td>${g.sell} $${g.sell_price}</td><td>${g.gap}%</td><td>${g.net}%</td></tr>`).join('');
+document.getElementById('rows').innerHTML=d.trades.length?d.trades.map(t=>`<tr><td>${t.time}</td><td>${t.coin}</td><td>${t.buy}</td><td>${t.sell}</td><td>${t.net}%</td><td>$${t.amount}</td><td class="green">$${t.profit}</td><td>$${t.balance}</td></tr>`).join(''):'<tr><td colspan=8>No paper trade yet — waiting for real gap > 0.3%. Na normal.</td></tr>';}
+async function save(){let m=parseFloat(document.getElementById('max').value);await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({max_per_trade:m})});load();}
 load();setInterval(load,5000);
 </script></body></html>
 """
@@ -85,6 +102,12 @@ def ping(): return "alive", 200
 @app.route("/api/state")
 def api_state():
     with lock: return jsonify(state)
+@app.route("/api/settings", methods=["POST"])
+def api_settings():
+    d = request.get_json()
+    with lock:
+        if "max_per_trade" in d: state["max_per_trade"] = float(d["max_per_trade"])
+    return jsonify(state)
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
