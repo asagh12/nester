@@ -7,58 +7,54 @@ app = Flask(__name__)
 COINS = ["BTC","ETH","SOL","XRP","DOGE","ADA","AVAX","LINK","DOT","MATIC","LTC","BCH","ATOM","NEAR","APT","ARB","OP","PEPE","SHIB","LUNC","ZIL","TRX","XLM","VET","ALGO","FIL","HBAR","ICP","EGLD","SAND","MANA","AXS","GALA","CHZ","FLOW","KAVA","THETA","XTZ","EOS","AAVE","MKR","SNX","COMP","UNI","SUSHI","CRV","LDO","RNDR","FET","AGIX","OCEAN","INJ","SEI","SUI","TIA","STX","IMX","GRT","ENJ","BAT","ZRX","1INCH","BAL","YFI","ZEC","DASH","XMR","ETC","KAS","RUNE","LUNA","USTC","BONK","WIF","FLOKI","BABYDOGE","JASMY","HOT","ONE","CELO","IOTA","WAVES","QTUM","OMG","ANKR","SKL","STORJ","DENT","WIN","BTT","SUN","JST","NKN","SC","DGB","RVN","KSM"]
 FEE_TOTAL = 0.2
 MIN_NET = 0.3
-state = {"balance": 1000.0, "trades": [], "wins": 0, "last_check": "", "top_gaps": [], "max_per_trade": 200.0, "status": ""}
+COOLDOWN = 15 * 60  # 15 mins per coin - your setting
+state = {"balance": 1000.0, "trades": [], "wins": 0, "last_check": "", "top_gaps": [], "max_per_trade": 20.0, "status": ""}
+last_trade = {}  # coin -> timestamp
 lock = threading.Lock()
 
 def fetch_all():
-    prices = {}  # coin -> {ex: price}
-    # Binance - 1 request for all
+    prices = {}
     try:
         r = requests.get("https://api.binance.com/api/v3/ticker/price", timeout=10).json()
         for x in r:
             if x["symbol"].endswith("USDT"):
                 c = x["symbol"][:-4]
                 if c in COINS: prices.setdefault(c, {})["Binance"] = float(x["price"])
-    except Exception as e: print("Binance batch fail:", e)
-    # Bybit - 1 request
+    except Exception as e: print("Binance fail:", e)
     try:
         r = requests.get("https://api.bybit.com/v5/market/tickers?category=spot", timeout=10).json()["result"]["list"]
         for x in r:
             c = x["symbol"][:-4] if x["symbol"].endswith("USDT") else None
             if c in COINS: prices.setdefault(c, {})["Bybit"] = float(x["lastPrice"])
-    except Exception as e: print("Bybit batch fail:", e)
-    # KuCoin - 1 request
+    except Exception as e: print("Bybit fail:", e)
     try:
         r = requests.get("https://api.kucoin.com/api/v1/market/allTickers", timeout=10).json()["data"]["ticker"]
         for x in r:
             if x["symbol"].endswith("-USDT"):
                 c = x["symbol"][:-5]
                 if c in COINS: prices.setdefault(c, {})["KuCoin"] = float(x["last"])
-    except Exception as e: print("KuCoin batch fail:", e)
-    # Gate.io - 1 request
+    except Exception as e: print("KuCoin fail:", e)
     try:
         r = requests.get("https://api.gateio.ws/api/v4/spot/tickers", timeout=10).json()
         for x in r:
             if x["currency_pair"].endswith("_USDT"):
                 c = x["currency_pair"][:-5]
                 if c in COINS: prices.setdefault(c, {})["Gate"] = float(x["last"])
-    except Exception as e: print("Gate batch fail:", e)
-    # OKX - 1 request
+    except Exception as e: print("Gate fail:", e)
     try:
         r = requests.get("https://www.okx.com/api/v5/market/tickers?instType=SPOT", timeout=10).json()["data"]
         for x in r:
             if x["instId"].endswith("-USDT"):
                 c = x["instId"][:-5]
                 if c in COINS: prices.setdefault(c, {})["OKX"] = float(x["last"])
-    except Exception as e: print("OKX batch fail:", e)
-    # Bitget - 1 request
+    except Exception as e: print("OKX fail:", e)
     try:
         r = requests.get("https://api.bitget.com/api/v2/spot/market/tickers", timeout=10).json()["data"]
         for x in r:
             if x["symbol"].endswith("USDT"):
                 c = x["symbol"][:-4]
                 if c in COINS: prices.setdefault(c, {})["Bitget"] = float(x["lastPr"])
-    except Exception as e: print("Bitget batch fail:", e)
+    except Exception as e: print("Bitget fail:", e)
     return prices
 
 def watcher():
@@ -66,7 +62,6 @@ def watcher():
         try:
             prices = fetch_all()
             all_gaps = []
-            best = None
             for coin, ex in prices.items():
                 if len(ex) < 2: continue
                 for buy_ex, buy_p in ex.items():
@@ -75,21 +70,29 @@ def watcher():
                         gap = (sell_p - buy_p) / buy_p * 100
                         net = round(gap - FEE_TOTAL, 4)
                         all_gaps.append({"coin": coin, "buy": buy_ex, "sell": sell_ex, "buy_price": buy_p, "sell_price": sell_p, "gap": round(gap,4), "net": net})
-                        if net > MIN_NET and (not best or net > best["net"]):
-                            best = {"coin": coin, "buy": buy_ex, "sell": sell_ex, "buy_price": buy_p, "sell_price": sell_p, "gap": round(gap,4), "net": net}
             all_gaps = sorted(all_gaps, key=lambda x: x["net"], reverse=True)
+            now = time.time()
+            best = None
+            # Find best trade that is NOT in cooldown
+            for g in all_gaps:
+                if g["net"] <= MIN_NET: break
+                last = last_trade.get(g["coin"], 0)
+                if now - last >= COOLDOWN:
+                    best = g
+                    break
             with lock:
                 state["top_gaps"] = all_gaps[:10]
                 state["last_check"] = datetime.now().strftime("%I:%M:%S %p")
-                state["status"] = f"Checked {len(prices)} coins from 6 exchanges"
+                state["status"] = f"Checked {len(prices)} coins from 6 exchanges | Cooldown 15 mins per coin | Max $20"
                 if best and state["balance"] >= state["max_per_trade"]:
                     amount = float(state["max_per_trade"])
                     profit = round(amount * best["net"] / 100, 2)
                     state["balance"] = round(state["balance"] + profit, 2)
                     state["wins"] += 1
+                    last_trade[best["coin"]] = now
                     trade = {"time": datetime.now().strftime("%m/%d %I:%M %p"), "coin": best["coin"], "buy": best["buy"], "sell": best["sell"], "buy_price": best["buy_price"], "sell_price": best["sell_price"], "net": best["net"], "amount": amount, "profit": profit, "balance": state["balance"]}
                     state["trades"].insert(0, trade); state["trades"] = state["trades"][:100]
-                    print(f"PAPER TRADE {best['coin']} Net {best['net']}% Profit ${profit}")
+                    print(f"PAPER TRADE {best['coin']} Net {best['net']}% Profit ${profit} Bal ${state['balance']}")
         except Exception as e:
             print("Watcher error:", e)
         time.sleep(30)
@@ -103,12 +106,12 @@ HTML = """
 .card{background:#1e293b;padding:15px;border-radius:12px;margin-bottom:15px}
 table{width:100%;border-collapse:collapse}th,td{padding:8px;border-bottom:1px solid #334155;text-align:left;font-size:13px}
 .green{color:#22c55e}input{padding:8px;border-radius:8px;border:none;width:100px}button{padding:10px 15px;border:none;border-radius:8px;background:#22c55e;color:white;font-weight:bold}</style></head><body>
-<h2>🤖 NESTER — Stage 2 FIX — 6 Exchanges — 100 Coins</h2>
+<h2>🤖 NESTER — Stage 2.1 — 15 Min Cooldown — $20 Max</h2>
 <div class="card"><b>Paper Balance: $<span id="bal"></span> | Trades: <span id="tc"></span> | Wins: <span id="w"></span> | Profit: $<span id="p"></span> | Last Check: <span id="lc"></span></b><br>
-<small id="st"></small><br><small>Real prices — Binance vs Bybit vs KuCoin vs Gate.io vs OKX vs Bitget. Fake money only.</small><br><br>
+<small id="st"></small><br><small>Real prices — Binance vs Bybit vs KuCoin vs Gate vs OKX vs Bitget. Fake money only.</small><br><br>
 Max per trade: $ <input id="max" type="number"> <button onclick="save()">Save</button></div>
 <div class="card"><h3>Top 10 Real Gaps Right Now</h3><table><thead><tr><th>Coin</th><th>Buy</th><th>Sell</th><th>Gap %</th><th>Net %</th></tr></thead><tbody id="gaps"></tbody></table></div>
-<div class="card"><h3>Paper Trades (Real Prices)</h3><table><thead><tr><th>Time</th><th>Coin</th><th>Buy</th><th>Sell</th><th>Net %</th><th>Amount</th><th>Profit</th><th>Balance</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="card"><h3>Paper Trades (Real Prices - 15 Min Cooldown)</h3><table><thead><tr><th>Time</th><th>Coin</th><th>Buy</th><th>Sell</th><th>Net %</th><th>Amount</th><th>Profit</th><th>Balance</th></tr></thead><tbody id="rows"></tbody></table></div>
 <script>
 async function load(){let r=await fetch('/api/state');let d=await r.json();
 document.getElementById('bal').innerText=d.balance.toFixed(2);
@@ -118,7 +121,7 @@ document.getElementById('p').innerText=(d.balance-1000).toFixed(2);
 document.getElementById('lc').innerText=d.last_check;
 document.getElementById('st').innerText=d.status;
 document.getElementById('max').value=d.max_per_trade;
-document.getElementById('gaps').innerHTML=d.top_gaps.length?d.top_gaps.map(g=>`<tr><td>${g.coin}</td><td>${g.buy} $${g.buy_price}</td><td>${g.sell} $${g.sell_price}</td><td>${g.gap}%</td><td>${g.net}%</td></tr>`).join(''):'<tr><td colspan=5>Loading... waiting first batch check (30 secs)</td></tr>';
+document.getElementById('gaps').innerHTML=d.top_gaps.length?d.top_gaps.map(g=>`<tr><td>${g.coin}</td><td>${g.buy} $${g.buy_price}</td><td>${g.sell} $${g.sell_price}</td><td>${g.gap}%</td><td>${g.net}%</td></tr>`).join(''):'<tr><td colspan=5>Loading...</td></tr>';
 document.getElementById('rows').innerHTML=d.trades.length?d.trades.map(t=>`<tr><td>${t.time}</td><td>${t.coin}</td><td>${t.buy}</td><td>${t.sell}</td><td>${t.net}%</td><td>$${t.amount}</td><td class="green">$${t.profit}</td><td>$${t.balance}</td></tr>`).join(''):'<tr><td colspan=8>No paper trade yet — waiting for real gap > 0.3%.</td></tr>';}
 async function save(){let m=parseFloat(document.getElementById('max').value);await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({max_per_trade:m})});load();}
 load();setInterval(load,5000);
