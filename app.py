@@ -7,9 +7,12 @@ app = Flask(__name__)
 COINS = ["BTC","ETH","SOL","XRP","DOGE","ADA","AVAX","LINK","DOT","MATIC","LTC","BCH","ATOM","NEAR","APT","ARB","OP","PEPE","SHIB","LUNC","ZIL","TRX","XLM","VET","ALGO","FIL","HBAR","ICP","EGLD","SAND","MANA","AXS","GALA","CHZ","FLOW","KAVA","THETA","XTZ","EOS","AAVE","MKR","SNX","COMP","UNI","SUSHI","CRV","LDO","RNDR","FET","AGIX","OCEAN","INJ","SEI","SUI","TIA","STX","IMX","GRT","ENJ","BAT","ZRX","1INCH","BAL","YFI","ZEC","DASH","XMR","ETC","KAS","RUNE","LUNA","USTC","BONK","WIF","FLOKI","BABYDOGE","JASMY","HOT","ONE","CELO","IOTA","WAVES","QTUM","OMG","ANKR","SKL","STORJ","DENT","WIN","BTT","SUN","JST","NKN","SC","DGB","RVN","KSM"]
 FEE_TOTAL = 0.2
 MIN_NET = 0.3
-COOLDOWN = 15 * 60  # 15 mins per coin - your setting
-state = {"balance": 1000.0, "trades": [], "wins": 0, "last_check": "", "top_gaps": [], "max_per_trade": 20.0, "status": ""}
-last_trade = {}  # coin -> timestamp
+COOLDOWN = 15 * 60  # 15 mins
+WITHDRAW_FEE = 0.50  # $0.50 per trade - real cost
+MAX_OPEN = 5  # Max 5 coins at a time
+state = {"balance": 1000.0, "trades": [], "wins": 0, "last_check": "", "top_gaps": [], "max_per_trade": 20.0, "status": "", "open_positions": 0}
+last_trade = {}
+open_positions = {}  # coin -> expiry time
 lock = threading.Lock()
 
 def fetch_all():
@@ -72,27 +75,39 @@ def watcher():
                         all_gaps.append({"coin": coin, "buy": buy_ex, "sell": sell_ex, "buy_price": buy_p, "sell_price": sell_p, "gap": round(gap,4), "net": net})
             all_gaps = sorted(all_gaps, key=lambda x: x["net"], reverse=True)
             now = time.time()
+            # Clean expired positions - after 15 mins, capital free again
+            for coin in list(open_positions.keys()):
+                if now > open_positions[coin]:
+                    del open_positions[coin]
             best = None
-            # Find best trade that is NOT in cooldown
-            for g in all_gaps:
-                if g["net"] <= MIN_NET: break
-                last = last_trade.get(g["coin"], 0)
-                if now - last >= COOLDOWN:
+            # Only trade if we have free slot
+            if len(open_positions) < MAX_OPEN:
+                for g in all_gaps:
+                    if g["net"] <= MIN_NET: break
+                    last = last_trade.get(g["coin"], 0)
+                    if now - last < COOLDOWN: continue
+                    if g["coin"] in open_positions: continue
+                    # Real profit after withdrawal fee
+                    gross = float(state["max_per_trade"]) * g["net"] / 100
+                    real_profit = round(gross - WITHDRAW_FEE, 2)
+                    if real_profit <= 0: continue  # Skip - fee go kill am
                     best = g
+                    best["real_profit"] = real_profit
                     break
             with lock:
                 state["top_gaps"] = all_gaps[:10]
                 state["last_check"] = datetime.now().strftime("%I:%M:%S %p")
-                state["status"] = f"Checked {len(prices)} coins from 6 exchanges | Cooldown 15 mins per coin | Max $20"
+                state["open_positions"] = len(open_positions)
+                state["status"] = f"Checked {len(prices)} coins | Open: {len(open_positions)}/5 | Cooldown 15m | Withdraw fee $0.50/trade | Max $20"
                 if best and state["balance"] >= state["max_per_trade"]:
-                    amount = float(state["max_per_trade"])
-                    profit = round(amount * best["net"] / 100, 2)
+                    profit = best["real_profit"]
                     state["balance"] = round(state["balance"] + profit, 2)
                     state["wins"] += 1
                     last_trade[best["coin"]] = now
-                    trade = {"time": datetime.now().strftime("%m/%d %I:%M %p"), "coin": best["coin"], "buy": best["buy"], "sell": best["sell"], "buy_price": best["buy_price"], "sell_price": best["sell_price"], "net": best["net"], "amount": amount, "profit": profit, "balance": state["balance"]}
+                    open_positions[best["coin"]] = now + COOLDOWN
+                    trade = {"time": datetime.now().strftime("%m/%d %I:%M %p"), "coin": best["coin"], "buy": best["buy"], "sell": best["sell"], "buy_price": best["buy_price"], "sell_price": best["sell_price"], "net": best["net"], "amount": state["max_per_trade"], "profit": profit, "balance": state["balance"]}
                     state["trades"].insert(0, trade); state["trades"] = state["trades"][:100]
-                    print(f"PAPER TRADE {best['coin']} Net {best['net']}% Profit ${profit} Bal ${state['balance']}")
+                    print(f"PAPER TRADE {best['coin']} Net {best['net']}% Real Profit ${profit} Bal ${state['balance']} Open {len(open_positions)}/5")
         except Exception as e:
             print("Watcher error:", e)
         time.sleep(30)
@@ -105,24 +120,25 @@ HTML = """
 <style>body{font-family:Arial;background:#0f172a;color:white;padding:15px}
 .card{background:#1e293b;padding:15px;border-radius:12px;margin-bottom:15px}
 table{width:100%;border-collapse:collapse}th,td{padding:8px;border-bottom:1px solid #334155;text-align:left;font-size:13px}
-.green{color:#22c55e}input{padding:8px;border-radius:8px;border:none;width:100px}button{padding:10px 15px;border:none;border-radius:8px;background:#22c55e;color:white;font-weight:bold}</style></head><body>
-<h2>🤖 NESTER — Stage 2.1 — 15 Min Cooldown — $20 Max</h2>
-<div class="card"><b>Paper Balance: $<span id="bal"></span> | Trades: <span id="tc"></span> | Wins: <span id="w"></span> | Profit: $<span id="p"></span> | Last Check: <span id="lc"></span></b><br>
-<small id="st"></small><br><small>Real prices — Binance vs Bybit vs KuCoin vs Gate vs OKX vs Bitget. Fake money only.</small><br><br>
+.green{color:#22c55e}.red{color:#f87171}input{padding:8px;border-radius:8px;border:none;width:100px}button{padding:10px 15px;border:none;border-radius:8px;background:#22c55e;color:white;font-weight:bold}</style></head><body>
+<h2>🤖 NESTER — Stage 2.2 — Real Capital — 5 Slots — $0.50 Fee</h2>
+<div class="card"><b>Paper Balance: $<span id="bal"></span> | Trades: <span id="tc"></span> | Wins: <span id="w"></span> | Profit: $<span id="p"></span> | Open: <span id="op"></span>/5 | Last Check: <span id="lc"></span></b><br>
+<small id="st"></small><br><small>Real prices — 6 exchanges. Fake money only. Profit = Gross - $0.50 withdrawal fee.</small><br><br>
 Max per trade: $ <input id="max" type="number"> <button onclick="save()">Save</button></div>
 <div class="card"><h3>Top 10 Real Gaps Right Now</h3><table><thead><tr><th>Coin</th><th>Buy</th><th>Sell</th><th>Gap %</th><th>Net %</th></tr></thead><tbody id="gaps"></tbody></table></div>
-<div class="card"><h3>Paper Trades (Real Prices - 15 Min Cooldown)</h3><table><thead><tr><th>Time</th><th>Coin</th><th>Buy</th><th>Sell</th><th>Net %</th><th>Amount</th><th>Profit</th><th>Balance</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="card"><h3>Paper Trades (Real Capital - Only Profitable After Fee)</h3><table><thead><tr><th>Time</th><th>Coin</th><th>Buy</th><th>Sell</th><th>Net %</th><th>Amount</th><th>Profit (after fee)</th><th>Balance</th></tr></thead><tbody id="rows"></tbody></table></div>
 <script>
 async function load(){let r=await fetch('/api/state');let d=await r.json();
 document.getElementById('bal').innerText=d.balance.toFixed(2);
 document.getElementById('tc').innerText=d.trades.length;
 document.getElementById('w').innerText=d.wins;
 document.getElementById('p').innerText=(d.balance-1000).toFixed(2);
+document.getElementById('op').innerText=d.open_positions;
 document.getElementById('lc').innerText=d.last_check;
 document.getElementById('st').innerText=d.status;
 document.getElementById('max').value=d.max_per_trade;
 document.getElementById('gaps').innerHTML=d.top_gaps.length?d.top_gaps.map(g=>`<tr><td>${g.coin}</td><td>${g.buy} $${g.buy_price}</td><td>${g.sell} $${g.sell_price}</td><td>${g.gap}%</td><td>${g.net}%</td></tr>`).join(''):'<tr><td colspan=5>Loading...</td></tr>';
-document.getElementById('rows').innerHTML=d.trades.length?d.trades.map(t=>`<tr><td>${t.time}</td><td>${t.coin}</td><td>${t.buy}</td><td>${t.sell}</td><td>${t.net}%</td><td>$${t.amount}</td><td class="green">$${t.profit}</td><td>$${t.balance}</td></tr>`).join(''):'<tr><td colspan=8>No paper trade yet — waiting for real gap > 0.3%.</td></tr>';}
+document.getElementById('rows').innerHTML=d.trades.length?d.trades.map(t=>`<tr><td>${t.time}</td><td>${t.coin}</td><td>${t.buy}</td><td>${t.sell}</td><td>${t.net}%</td><td>$${t.amount}</td><td class="green">$${t.profit}</td><td>$${t.balance}</td></tr>`).join(''):'<tr><td colspan=8>No paper trade yet — waiting for gap big enough to survive $0.50 fee (need >2.5% net).</td></tr>';}
 async function save(){let m=parseFloat(document.getElementById('max').value);await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({max_per_trade:m})});load();}
 load();setInterval(load,5000);
 </script></body></html>
