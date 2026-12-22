@@ -204,6 +204,7 @@ def api_settings():
         if "max_per_trade" in d: state["max_per_trade"] = float(d["max_per_trade"])
     return jsonify(state)
 
+threading.Thread(target=watcher, daemon=True).start()
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
