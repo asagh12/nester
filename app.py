@@ -25,7 +25,7 @@ def fetch_all():
     volumes = {}
     # Binance - with volume
     try:
-        r = requests.get("https://api.binance.com/api/v3/ticker/24hr", timeout=10).json()
+        r = requests.get("https://data-api.binance.vision/api/v3/ticker/24hr", timeout=10).json()
         for x in r:
             if x["symbol"].endswith("USDT"):
                 c = x["symbol"][:-4]
@@ -34,7 +34,7 @@ def fetch_all():
                     volumes.setdefault(c, {})["Binance"] = float(x["quoteVolume"])
     except Exception as e: print("Binance fail:", e)
     try:
-        r = requests.get("https://api.bybit.com/v5/market/tickers?category=spot", timeout=10).json()["result"]["list"]
+        r = requests.get("https://api.bybit.com/v5/market/tickers?category=spot", timeout=10, headers={"User-Agent":"Mozilla/5.0"}).json()["result"]["list"]
         for x in r:
             c = x["symbol"][:-4] if x["symbol"].endswith("USDT") else None
             if c in COINS:
@@ -60,7 +60,7 @@ def fetch_all():
                     volumes.setdefault(c, {})["Gate"] = float(x.get("quote_volume", 0))
     except Exception as e: print("Gate fail:", e)
     try:
-        r = requests.get("https://api.okx.com/api/v5/market/tickers?instType=SPOT", timeout=10).json()["data"]
+        requests.get("https://www.okx.com/api/v5/market/tickers?instType=SPOT", timeout=10).json()["data"]
         for x in r:
             if x["instId"].endswith("-USDT"):
                 c = x["instId"][:-5]
