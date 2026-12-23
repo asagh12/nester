@@ -1,3 +1,4 @@
+
 import time, threading, requests
 from datetime import datetime
 from flask import Flask, jsonify
@@ -34,14 +35,19 @@ def one_fetch(ex, coin, sym):
 
 def fetch_all():
     prices = {c: {} for c in COINS}
-    jobs = [(ex, coin, sym) for coin, m in SYMBOLS.items() for ex, sym in m.items()]
-    with ThreadPoolExecutor(max_workers=30) as pool:
-        futs = [pool.submit(one_fetch, ex, coin, sym) for ex, coin, sym in jobs]
-        for fut in as_completed(futs, timeout=25):
+    for i in range(0, len(COINS), 20):
+        batch = COINS[i:i+20]
+        jobs = [(ex, coin, sym) for coin in batch for ex, sym in SYMBOLS[coin].items()]
+        with ThreadPoolExecutor(max_workers=20) as pool:
+            futs = [pool.submit(one_fetch, ex, coin, sym) for ex, coin, sym in jobs]
             try:
-                coin, ex, p = fut.result(timeout=2)
-                if p: prices[coin][ex] = p
+                for fut in as_completed(futs, timeout=20):
+                    try:
+                        coin, ex, p = fut.result(timeout=2)
+                        if p: prices[coin][ex] = p
+                    except Exception: pass
             except Exception: pass
+        print(f"Batch {i//20+1} done", flush=True)
     return prices
 
 def watcher():
@@ -64,10 +70,11 @@ def watcher():
             gaps.sort(key=lambda x: x["gap"], reverse=True)
             state["gaps"] = gaps
             state["open"] = gaps
+            print("Checked", total, flush=True)
         except Exception as e:
             print("Watcher error:", e, flush=True)
             state["status"] = f"Error: {e}"
-        time.sleep(60)
+        time.sleep(90)
 
 def ensure_watcher():
     global _watcher_started
@@ -81,10 +88,11 @@ HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport"
 body{font-family:sans-serif;background:#0f172a;color:#fff;padding:14px;margin:0}
 h1{font-size:22px}.card{background:#1e293b;padding:14px;border-radius:12px;margin-bottom:12px}
 .big{font-size:30px;font-weight:bold}small{color:#94a3b8}
-table{width:100%;border-collapse:collapse;margin-top:8px}th,td{padding:8px 5px;text-align:left;border-bottom:1px solid #334155;font-size:13px}th{color:#94a3b8}
+table{width:100%;border-collapse:collapse;margin-top:8px}th,td{padding:8px 5px;text-align:left;border-bottom:1px solid #334155;font-size:13px;white-space:nowrap}th{color:#94a3b8}
 .buy{color:#22c55e;font-weight:bold}.sell{color:#f87171;font-weight:bold}.badge{background:#22c55e;color:#000;padding:2px 8px;border-radius:20px;font-size:12px;font-weight:bold}
 label{font-size:13px;color:#94a3b8}input{padding:10px;border-radius:8px;border:none;margin:4px 0 8px;width:100%;box-sizing:border-box}
 .row{display:flex;gap:10px}.row>div{flex:1}.good{color:#22c55e;font-weight:bold}.bad{color:#f87171;font-weight:bold}
+#gaps{overflow-x:auto}
 </style></head><body>
 <h1>Nester - Paper Trading</h1>
 <div class="card"><small>Paper Balance</small><div class="big" id="bal">$1000.00</div>
@@ -95,7 +103,7 @@ label{font-size:13px;color:#94a3b8}input{padding:10px;border-radius:8px;border:n
 <div><label>Trading fee % (buy+sell)</label><input id="tradefee" type="number" value="0.2" step="0.05" oninput="draw()"></div></div>
 <small>Net Profit = (Gap% x Max Trade) - Trading Fee - Withdrawal Fee</small></div>
 <div class="card"><b>Last Check: <span id="last">Waiting...</span></b> <span class="badge" id="status"></span>
-<br><small>Nearest 10 signals - Top 10 gaps, sorted by Net Profit</small>
+<br><small>Nearest 10 signals - Top 10 by Net Profit</small>
 <input id="search" placeholder="Search coin... e.g. BTC, SOL, PEPE" oninput="draw()">
 <div id="gaps"></div></div>
 <script>
@@ -112,16 +120,11 @@ let maxTrade=parseFloat(document.getElementById('maxtrade').value)||20;
 let wd=parseFloat(document.getElementById('wdfee').value)||0;
 let tf=parseFloat(document.getElementById('tradefee').value)||0.2;
 let q=(document.getElementById('search').value||'').toUpperCase();
-let rows=(S.gaps||[]).map(x=>{
-  let gross=maxTrade*x.gap/100;
-  let fee=maxTrade*tf/100 + wd;
-  let net=gross-fee;
-  return {...x, gross, fee, net};
-});
+let rows=(S.gaps||[]).map(x=>{let gross=maxTrade*x.gap/100;let fee=maxTrade*tf/100+wd;let net=gross-fee;return {...x,gross,fee,net};});
 rows.sort((a,b)=>b.net-a.net);
 let top=rows.filter(x=>!q||x.pair.includes(q)).slice(0,10);
 let h='<table><tr><th>Coin</th><th>Buy At</th><th>Sell At</th><th>Gap %</th><th>Gross</th><th>Fees</th><th>Net Profit</th></tr>';
-top.forEach(x=>{let cls=x.net>0?'good':'bad'; h+=`<tr><td><b>${x.pair}</b></td><td class="buy">${x.buy} @ $${x.low}</td><td class="sell">${x.sell} @ $${x.high}</td><td><b>${x.gap}%</b></td><td>$${x.gross.toFixed(2)}</td><td>$${x.fee.toFixed(2)}</td><td class="${cls}">$${x.net.toFixed(2)}</td></tr>`;});
+top.forEach(x=>{let cls=x.net>0?'good':'bad';h+=`<tr><td><b>${x.pair}</b></td><td class="buy">${x.buy} @ $${x.low}</td><td class="sell">${x.sell} @ $${x.high}</td><td><b>${x.gap}%</b></td><td>$${x.gross.toFixed(2)}</td><td>$${x.fee.toFixed(2)}</td><td class="${cls}">$${x.net.toFixed(2)}</td></tr>`;});
 h+='</table><small>Green Net = profitable after fees. Red Net = fees chop am, skip am.</small>';
 document.getElementById('gaps').innerHTML=h;}
 load();setInterval(load,10000);
