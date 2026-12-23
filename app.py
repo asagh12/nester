@@ -1,6 +1,7 @@
 import time, threading, requests
 from datetime import datetime
 from flask import Flask, jsonify
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 app = Flask(__name__)
 
@@ -10,17 +11,12 @@ state = {
     "last_check": "Waiting...", "status": "Starting..."
 }
 
-def get_json(url):
-    r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
-    r.raise_for_status()
-    return r.json()
-
-from concurrent.futures import ThreadPoolExecutor, as_completed
+_watcher_started = False
+_watcher_lock = threading.Lock()
 
 def one_fetch(name, url, parse):
     try:
-        import requests as _r
-        r = _r.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
         r.raise_for_status()
         return {name: float(parse(r.json()))}
     except Exception as e:
@@ -39,10 +35,8 @@ def fetch_all():
     with ThreadPoolExecutor(max_workers=5) as ex:
         futs = [ex.submit(one_fetch, n, u, fn) for n, u, fn in jobs]
         for fut in as_completed(futs, timeout=12):
-            try:
-                p.update(fut.result(timeout=2))
-            except Exception as e:
-                print("fetch timeout:", e, flush=True)
+            try: p.update(fut.result(timeout=2))
+            except Exception: pass
     return p
 
 def watcher():
@@ -66,7 +60,13 @@ def watcher():
             state["status"] = f"Error: {e}"
         time.sleep(30)
 
-threading.Thread(target=watcher, daemon=True).start()
+def ensure_watcher():
+    global _watcher_started
+    with _watcher_lock:
+        if not _watcher_started:
+            _watcher_started = True
+            threading.Thread(target=watcher, daemon=True).start()
+            print("Watcher started after fork", flush=True)
 
 HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Nester</title><style>body{font-family:sans-serif;background:#0f172a;color:#fff;padding:20px}.card{background:#1e293b;padding:15px;border-radius:12px;margin-bottom:12px}.big{font-size:32px;font-weight:bold}small{color:#94a3b8}</style></head>
@@ -85,10 +85,14 @@ document.getElementById('gaps').innerText=JSON.stringify(s.gaps||[]);}catch(e){}
 load();setInterval(load,5000);</script></body></html>"""
 
 @app.route("/")
-def home(): return HTML
+def home():
+    ensure_watcher()
+    return HTML
 
 @app.route("/api/state")
-def api_state(): return jsonify(state)
+def api_state():
+    ensure_watcher()
+    return jsonify(state)
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=10000)
