@@ -31,13 +31,18 @@ def fetch_binance():
         return {}
 
 def fetch_bybit():
-    try:
-        d = get_json("https://api.bybit.com/v5/market/tickers?category=spot&symbol=BTCUSDT")
-        p = d["result"]["list"][0]["lastPrice"]
-        return {"bybit": float(p)}
-    except Exception as e:
-        print("Bybit fail:", e, flush=True)
-        return {}
+    for url in [
+        "https://api.bybit.com/v5/market/tickers?category=spot&symbol=BTCUSDT",
+        "https://api.bytick.com/v5/market/tickers?category=spot&symbol=BTCUSDT",
+    ]:
+        try:
+            d = get_json(url)
+            p = d["result"]["list"][0]["lastPrice"]
+            return {"bybit": float(p)}
+        except Exception as e:
+            print("Bybit fail:", url, e, flush=True)
+            continue
+    return {}
 
 def fetch_bitget():
     try:
