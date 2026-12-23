@@ -15,28 +15,34 @@ def get_json(url):
     r.raise_for_status()
     return r.json()
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+def one_fetch(name, url, parse):
+    try:
+        import requests as _r
+        r = _r.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
+        r.raise_for_status()
+        return {name: float(parse(r.json()))}
+    except Exception as e:
+        print(name, "fail:", e, flush=True)
+        return {}
+
 def fetch_all():
+    jobs = [
+        ("binance", "https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT", lambda d: d["price"]),
+        ("bitget", "https://api.bitget.com/api/v2/spot/market/tickers?symbol=BTCUSDT", lambda d: d["data"][0]["lastPr"]),
+        ("kucoin", "https://api.kucoin.com/api/v1/market/stats?symbol=BTC-USDT", lambda d: d["data"]["last"]),
+        ("gateio", "https://api.gateio.ws/api/v4/spot/tickers?currency_pair=BTC_USDT", lambda d: d[0]["last"]),
+        ("okx", "https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT", lambda d: d["data"][0]["last"]),
+    ]
     p = {}
-    try:
-        d = get_json("https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT")
-        p["binance"] = float(d["price"])
-    except Exception as e: print("Binance fail:", e, flush=True)
-    try:
-        d = get_json("https://api.bitget.com/api/v2/spot/market/tickers?symbol=BTCUSDT")
-        p["bitget"] = float(d["data"][0]["lastPr"])
-    except Exception as e: print("Bitget fail:", e, flush=True)
-    try:
-        d = get_json("https://api.kucoin.com/api/v1/market/stats?symbol=BTC-USDT")
-        p["kucoin"] = float(d["data"]["last"])
-    except Exception as e: print("Kucoin fail:", e, flush=True)
-    try:
-        d = get_json("https://api.gateio.ws/api/v4/spot/tickers?currency_pair=BTC_USDT")
-        p["gateio"] = float(d[0]["last"])
-    except Exception as e: print("Gate.io fail:", e, flush=True)
-    try:
-        d = get_json("https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT")
-        if d.get("data"): p["okx"] = float(d["data"][0]["last"])
-    except Exception as e: print("OKX fail:", e, flush=True)
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        futs = [ex.submit(one_fetch, n, u, fn) for n, u, fn in jobs]
+        for fut in as_completed(futs, timeout=12):
+            try:
+                p.update(fut.result(timeout=2))
+            except Exception as e:
+                print("fetch timeout:", e, flush=True)
     return p
 
 def watcher():
