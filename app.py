@@ -4,40 +4,47 @@ from flask import Flask, jsonify
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 app = Flask(__name__)
-
-state = {
-    "balance": 1000.0, "trades": [], "wins": 0,
-    "open": [], "gaps": [],
-    "last_check": "Waiting...", "status": "Starting..."
-}
-
+state = {"balance": 1000.0, "trades": [], "wins": 0, "open": [], "gaps": [], "prices": {}, "last_check": "Waiting...", "status": "Starting..."}
 _watcher_started = False
 _watcher_lock = threading.Lock()
 
-def one_fetch(name, url, parse):
+COINS = ["BTC","ETH","SOL","XRP","DOGE","ADA","AVAX","LINK","DOT","TRX","MATIC","LTC","BCH","ATOM","NEAR","APT","ARB","OP","PEPE","SHIB","UNI","FIL","HBAR","IMX","VET","ICP","FET","RNDR","MKR","AAVE","SUI","INJ","GRT","STX","RUNE","FLOKI","BONK","WIF","TIA","SEI","JUP","PYTH","ONDO","ORDI","CFX","SAND","MANA","AXS","GALA","CHZ","ENJ","FLOW","KAVA","ZIL","EOS","XTZ","THETA","ALGO","EGLD","KSM","LDO","CRV","SNX","COMP","YFI","BAL","SUSHI","1INCH","ZRX","BAT","ZEC","DASH","XMR","XLM","XEM","BTT","HOT","ONE","CELO","MINA","ROSE","AUDIO","GMT","APE","DYDX","GMX","LUNC","USTC","KLAY","WAVES","QTUM","ICX","OMG","STORJ","ANKR","IOST","SC","DGB","RVN","NEXO","KDA"]
+
+SYMBOLS = {c: {"binance": f"{c}USDT", "bitget": f"{c}USDT", "kucoin": f"{c}-USDT", "gateio": f"{c}_USDT", "okx": f"{c}-USDT"} for c in COINS}
+
+def one_fetch(ex, coin, sym):
     try:
-        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
-        r.raise_for_status()
-        return {name: float(parse(r.json()))}
-    except Exception as e:
-        print(name, "fail:", e, flush=True)
-        return {}
+        H = {"User-Agent": "Mozilla/5.0"}
+        if ex == "binance":
+            r = requests.get(f"https://data-api.binance.vision/api/v3/ticker/price?symbol={sym}", headers=H, timeout=5).json()
+            return coin, ex, float(r["price"])
+        if ex == "bitget":
+            r = requests.get(f"https://api.bitget.com/api/v2/spot/market/tickers?symbol={sym}", headers=H, timeout=5).json()
+            return coin, ex, float(r["data"][0]["lastPr"])
+        if ex == "kucoin":
+            r = requests.get(f"https://api.kucoin.com/api/v1/market/stats?symbol={sym}", headers=H, timeout=5).json()
+            return coin, ex, float(r["data"]["last"])
+        if ex == "gateio":
+            r = requests.get(f"https://api.gateio.ws/api/v4/spot/tickers?currency_pair={sym}", headers=H, timeout=5).json()
+            return coin, ex, float(r[0]["last"])
+        if ex == "okx":
+            r = requests.get(f"https://www.okx.com/api/v5/market/ticker?instId={sym}", headers=H, timeout=5).json()
+            return coin, ex, float(r["data"][0]["last"])
+    except Exception:
+        pass
+    return coin, ex, None
 
 def fetch_all():
-    jobs = [
-        ("binance", "https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT", lambda d: d["price"]),
-        ("bitget", "https://api.bitget.com/api/v2/spot/market/tickers?symbol=BTCUSDT", lambda d: d["data"][0]["lastPr"]),
-        ("kucoin", "https://api.kucoin.com/api/v1/market/stats?symbol=BTC-USDT", lambda d: d["data"]["last"]),
-        ("gateio", "https://api.gateio.ws/api/v4/spot/tickers?currency_pair=BTC_USDT", lambda d: d[0]["last"]),
-        ("okx", "https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT", lambda d: d["data"][0]["last"]),
-    ]
-    p = {}
-    with ThreadPoolExecutor(max_workers=5) as ex:
-        futs = [ex.submit(one_fetch, n, u, fn) for n, u, fn in jobs]
-        for fut in as_completed(futs, timeout=12):
-            try: p.update(fut.result(timeout=2))
+    prices = {c: {} for c in COINS}
+    jobs = [(ex, coin, sym) for coin, m in SYMBOLS.items() for ex, sym in m.items()]
+    with ThreadPoolExecutor(max_workers=30) as pool:
+        futs = [pool.submit(one_fetch, ex, coin, sym) for ex, coin, sym in jobs]
+        for fut in as_completed(futs, timeout=25):
+            try:
+                coin, ex, p = fut.result(timeout=2)
+                if p: prices[coin][ex] = p
             except Exception: pass
-    return p
+    return prices
 
 def watcher():
     print("Watcher started", flush=True)
@@ -45,20 +52,25 @@ def watcher():
         try:
             state["last_check"] = datetime.now().strftime("%H:%M:%S")
             prices = fetch_all()
-            print("Prices:", prices, flush=True)
-            state["status"] = f"Checked: {len(prices)} exchanges"
-            state["gaps"] = []
-            state["open"] = []
-            if len(prices) >= 2:
-                mn, mx = min(prices.values()), max(prices.values())
-                if mn > 0:
-                    gap = (mx - mn) / mn * 100
-                    state["gaps"] = [{"pair": "BTC/USDT", "gap": round(gap, 3), "low": mn, "high": mx, "prices": prices}]
-                    state["open"] = state["gaps"]
+            total = sum(len(v) for v in prices.values())
+            state["prices"] = prices
+            state["status"] = f"Checked: {total} prices"
+            gaps = []
+            for coin, p in prices.items():
+                if len(p) >= 2:
+                    buy_ex = min(p, key=p.get); sell_ex = max(p, key=p.get)
+                    low, high = p[buy_ex], p[sell_ex]
+                    if low > 0:
+                        gap = (high-low)/low*100
+                        gaps.append({"pair": f"{coin}/USDT", "gap": round(gap, 3), "buy": buy_ex, "sell": sell_ex, "low": low, "high": high, "profit_usd": round(1000*gap/100, 2)})
+            gaps.sort(key=lambda x: x["gap"], reverse=True)
+            state["gaps"] = gaps[:20]
+            state["open"] = gaps
+            print("Checked", total, "top gap:", gaps[0] if gaps else None, flush=True)
         except Exception as e:
             print("Watcher error:", e, flush=True)
             state["status"] = f"Error: {e}"
-        time.sleep(30)
+        time.sleep(60)
 
 def ensure_watcher():
     global _watcher_started
@@ -66,33 +78,47 @@ def ensure_watcher():
         if not _watcher_started:
             _watcher_started = True
             threading.Thread(target=watcher, daemon=True).start()
-            print("Watcher started after fork", flush=True)
 
 HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nester</title><style>body{font-family:sans-serif;background:#0f172a;color:#fff;padding:20px}.card{background:#1e293b;padding:15px;border-radius:12px;margin-bottom:12px}.big{font-size:32px;font-weight:bold}small{color:#94a3b8}</style></head>
-<body><h1>Nester - Paper Trading</h1>
-<div class="card"><small>Paper Balance</small><div class="big" id="bal">$1000.00</div></div>
-<div class="card">Trades: <b id="trades">0</b> | Wins: <b id="wins">0</b> | Open: <b id="open">0 / 5</b></div>
-<div class="card">Last Check: <b id="last">Waiting...</b><br><small id="status"></small><div id="gaps"></div></div>
-<script>async function load(){try{let r=await fetch('/api/state');let s=await r.json();
-document.getElementById('bal').innerText='$'+Number(s.balance).toFixed(2);
-document.getElementById('trades').innerText=(s.trades||[]).length;
-document.getElementById('wins').innerText=s.wins||0;
-document.getElementById('open').innerText=(s.open||[]).length+' / 5';
-document.getElementById('last').innerText=s.last_check||'Waiting...';
-document.getElementById('status').innerText=s.status||'';
-document.getElementById('gaps').innerText=JSON.stringify(s.gaps||[]);}catch(e){}}
-load();setInterval(load,5000);</script></body></html>"""
+<title>Nester</title><style>
+body{font-family:sans-serif;background:#0f172a;color:#fff;padding:14px;margin:0}
+h1{font-size:22px}.card{background:#1e293b;padding:14px;border-radius:12px;margin-bottom:12px}
+.big{font-size:30px;font-weight:bold}small{color:#94a3b8}
+table{width:100%;border-collapse:collapse;margin-top:8px}th,td{padding:8px 5px;text-align:left;border-bottom:1px solid #334155;font-size:13px}th{color:#94a3b8}
+.buy{color:#22c55e;font-weight:bold}.sell{color:#f87171;font-weight:bold}.badge{background:#22c55e;color:#000;padding:2px 8px;border-radius:20px;font-size:12px;font-weight:bold}
+input{width:100%;padding:10px;border-radius:8px;border:none;margin-top:8px}
+</style></head><body>
+<h1>Nester - Paper Trading</h1>
+<div class="card"><small>Paper Balance</small><div class="big" id="bal">$1000.00</div>
+<div>Trades: <b id="trades">0</b> | Wins: <b id="wins">0</b> | Gaps Found: <b id="open">0</b></div></div>
+<div class="card"><b>Last Check: <span id="last">Waiting...</span></b> <span class="badge" id="status"></span>
+<input id="search" placeholder="Search coin... e.g. BTC, SOL, PEPE" oninput="draw()">
+<div id="gaps"></div></div>
+<script>
+let S=null;
+async function load(){try{let r=await fetch('/api/state');S=await r.json();
+document.getElementById('bal').innerText='$'+Number(S.balance).toFixed(2);
+document.getElementById('trades').innerText=(S.trades||[]).length;
+document.getElementById('wins').innerText=S.wins||0;
+document.getElementById('open').innerText=(S.open||[]).length;
+document.getElementById('last').innerText=S.last_check||'Waiting...';
+document.getElementById('status').innerText=S.status||''; draw();}catch(e){}}
+function draw(){if(!S)return; let q=(document.getElementById('search').value||'').toUpperCase();
+let g=(S.gaps||[]).filter(x=>!q||x.pair.includes(q));
+let h='<table><tr><th>Coin</th><th>Buy At</th><th>Sell At</th><th>Profit %</th><th>Profit on $1000</th></tr>';
+g.forEach(x=>{h+=`<tr><td><b>${x.pair}</b></td><td class="buy">${x.buy} @ $${x.low}</td><td class="sell">${x.sell} @ $${x.high}</td><td><b>${x.gap}%</b></td><td>$${x.profit_usd}</td></tr>`;});
+h+='</table><small>Top 20 gaps only. Buy low, sell high. Profit % = (Sell-Buy)/Buy x 100.</small>';
+document.getElementById('gaps').innerHTML=h;}
+load();setInterval(load,10000);
+</script></body></html>"""
 
 @app.route("/")
 def home():
     ensure_watcher()
     return HTML
-
 @app.route("/api/state")
 def api_state():
     ensure_watcher()
     return jsonify(state)
-
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=10000)
