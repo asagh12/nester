@@ -9,7 +9,8 @@ state = {"balance": 1000.0, "trades": [], "wins": 0, "open": [], "gaps": [], "pr
 _watcher_started = False
 _watcher_lock = threading.Lock()
 
-COINS = ["BTC","ETH","SOL","XRP","DOGE","ADA","AVAX","LINK","DOT","TRX","MATIC","LTC","BCH","ATOM","NEAR","APT","ARB","OP","PEPE","SHIB","UNI","FIL","HBAR","IMX","VET","ICP","FET","RNDR","MKR","AAVE","SUI","INJ","GRT","STX","RUNE","FLOKI","BONK","WIF","TIA","SEI","JUP","PYTH","ONDO","ORDI","CFX","SAND","MANA","AXS","GALA","CHZ","ENJ","FLOW","KAVA","ZIL","EOS","XTZ","THETA","ALGO","EGLD","KSM","LDO","CRV","SNX","COMP","YFI","BAL","SUSHI","1INCH","ZRX","BAT","ZEC","DASH","XMR","XLM","BTT","HOT","ONE","CELO","MINA","ROSE","AUDIO","GMT","APE","DYDX","GMX","LUNC","USTC","KLAY","WAVES","QTUM","ICX","OMG","STORJ","ANKR","IOST","SC","DGB","RVN","NEXO","KDA"]
+# ONLY coins wey dey live for all 5 exchanges - no delisted coins
+COINS = ["BTC","ETH","SOL","XRP","DOGE","ADA","AVAX","LINK","DOT","TRX","MATIC","LTC","BCH","ATOM","NEAR","APT","ARB","OP","PEPE","SHIB","UNI","FIL","HBAR","VET","ICP","FET","AAVE","SUI","INJ","GRT","STX","RUNE","FLOKI","BONK","WIF","TIA","SEI","JUP","PYTH","ONDO","ORDI","SAND","MANA","GALA","CHZ","ENJ","ALGO","EGLD","LDO","CRV","COMP"]
 SYMBOLS = {c: {"binance": f"{c}USDT", "bitget": f"{c}USDT", "kucoin": f"{c}-USDT", "gateio": f"{c}_USDT", "okx": f"{c}-USDT"} for c in COINS}
 
 def one_fetch(ex, coin, sym):
@@ -47,7 +48,6 @@ def fetch_all():
                         if p: prices[coin][ex] = p
                     except Exception: pass
             except Exception: pass
-        print(f"Batch {i//20+1} done", flush=True)
     return prices
 
 def watcher():
@@ -61,16 +61,18 @@ def watcher():
             state["status"] = f"Checked: {total} prices"
             gaps = []
             for coin, p in prices.items():
-                if len(p) >= 2:
+                # Must get at least 3 exchanges, else skip - no trust 2-exchange gap
+                if len(p) >= 3:
                     buy_ex = min(p, key=p.get); sell_ex = max(p, key=p.get)
                     low, high = p[buy_ex], p[sell_ex]
                     if low > 0:
                         gap = (high-low)/low*100
-                        gaps.append({"pair": f"{coin}/USDT", "gap": round(gap, 3), "buy": buy_ex, "sell": sell_ex, "low": low, "high": high})
+                        # Hide fake gaps over 5% - na delisted / stale price
+                        if gap < 5:
+                            gaps.append({"pair": f"{coin}/USDT", "gap": round(gap, 3), "buy": buy_ex, "sell": sell_ex, "low": low, "high": high})
             gaps.sort(key=lambda x: x["gap"], reverse=True)
             state["gaps"] = gaps
             state["open"] = gaps
-            print("Checked", total, flush=True)
         except Exception as e:
             print("Watcher error:", e, flush=True)
             state["status"] = f"Error: {e}"
@@ -101,7 +103,7 @@ label{font-size:13px;color:#94a3b8}input{padding:10px;border-radius:8px;border:n
 <div class="row"><div><label>Max per trade ($)</label><input id="maxtrade" type="number" value="20" oninput="draw()"></div>
 <div><label>Withdrawal fee ($)</label><input id="wdfee" type="number" value="1" step="0.1" oninput="draw()"></div>
 <div><label>Trading fee % (buy+sell)</label><input id="tradefee" type="number" value="0.2" step="0.05" oninput="draw()"></div></div>
-<small>Net Profit = (Gap% x Max Trade) - Trading Fee - Withdrawal Fee</small></div>
+<small>Net Profit = (Gap% x Max Trade) - Trading Fee - Withdrawal Fee. Gaps over 5% dey hidden as fake/delisted.</small></div>
 <div class="card"><b>Last Check: <span id="last">Waiting...</span></b> <span class="badge" id="status"></span>
 <br><small>Nearest 10 signals - Top 10 by Net Profit</small>
 <input id="search" placeholder="Search coin... e.g. BTC, SOL, PEPE" oninput="draw()">
