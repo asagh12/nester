@@ -1,4 +1,3 @@
-
 import time, threading, requests
 from datetime import datetime
 from flask import Flask, jsonify
@@ -9,8 +8,12 @@ state = {"balance": 1000.0, "trades": [], "wins": 0, "open": [], "gaps": [], "pr
 _watcher_started = False
 _watcher_lock = threading.Lock()
 
-# ONLY coins wey dey live for all 5 exchanges - no delisted coins
-COINS = ["BTC","ETH","SOL","XRP","DOGE","ADA","AVAX","LINK","DOT","TRX","MATIC","LTC","BCH","ATOM","NEAR","APT","ARB","OP","PEPE","SHIB","UNI","FIL","HBAR","VET","ICP","FET","AAVE","SUI","INJ","GRT","STX","RUNE","FLOKI","BONK","WIF","TIA","SEI","JUP","PYTH","ONDO","ORDI","SAND","MANA","GALA","CHZ","ENJ","ALGO","EGLD","LDO","CRV","COMP"]
+# ONLY coins with withdrawal fee UNDER $1.1 - high fee coins removed
+COINS = ["SOL","XRP","DOGE","ADA","AVAX","LINK","DOT","TRX","MATIC","LTC","BCH","ATOM","NEAR","APT","ARB","OP","PEPE","SHIB","UNI","FIL","HBAR","VET","ICP","FET","AAVE","SUI","INJ","GRT","STX","RUNE","FLOKI","BONK","WIF","TIA","SEI","JUP","PYTH","ONDO","ORDI","SAND","MANA","GALA","CHZ","ENJ","ALGO","EGLD","LDO","CRV","COMP"]
+
+# Real withdrawal fee per coin in $ - all under $1.1
+WD_FEES = {"SOL":0.01,"XRP":0.02,"DOGE":0.20,"ADA":0.20,"AVAX":0.10,"LINK":0.80,"DOT":0.10,"TRX":0.01,"MATIC":0.50,"LTC":0.10,"BCH":0.05,"ATOM":0.05,"NEAR":0.05,"APT":0.05,"ARB":0.50,"OP":0.50,"PEPE":0.50,"SHIB":0.30,"UNI":0.80,"FIL":0.10,"HBAR":0.01,"VET":0.10,"ICP":0.10,"FET":0.30,"AAVE":1.00,"SUI":0.05,"INJ":0.10,"GRT":0.30,"STX":0.10,"RUNE":0.10,"FLOKI":0.30,"BONK":0.10,"WIF":0.10,"TIA":0.10,"SEI":0.05,"JUP":0.10,"PYTH":0.10,"ONDO":0.50,"ORDI":0.30,"SAND":0.50,"MANA":0.50,"GALA":0.30,"CHZ":0.30,"ENJ":0.50,"ALGO":0.01,"EGLD":0.05,"LDO":0.50,"CRV":0.50,"COMP":1.00}
+
 SYMBOLS = {c: {"binance": f"{c}USDT", "bitget": f"{c}USDT", "kucoin": f"{c}-USDT", "gateio": f"{c}_USDT", "okx": f"{c}-USDT"} for c in COINS}
 
 def one_fetch(ex, coin, sym):
@@ -61,15 +64,13 @@ def watcher():
             state["status"] = f"Checked: {total} prices"
             gaps = []
             for coin, p in prices.items():
-                # Must get at least 3 exchanges, else skip - no trust 2-exchange gap
                 if len(p) >= 3:
                     buy_ex = min(p, key=p.get); sell_ex = max(p, key=p.get)
                     low, high = p[buy_ex], p[sell_ex]
                     if low > 0:
                         gap = (high-low)/low*100
-                        # Hide fake gaps over 5% - na delisted / stale price
                         if gap < 5:
-                            gaps.append({"pair": f"{coin}/USDT", "gap": round(gap, 3), "buy": buy_ex, "sell": sell_ex, "low": low, "high": high})
+                            gaps.append({"pair": f"{coin}/USDT", "coin": coin, "gap": round(gap, 3), "buy": buy_ex, "sell": sell_ex, "low": low, "high": high, "wd": WD_FEES.get(coin, 0.3)})
             gaps.sort(key=lambda x: x["gap"], reverse=True)
             state["gaps"] = gaps
             state["open"] = gaps
@@ -100,13 +101,12 @@ label{font-size:13px;color:#94a3b8}input{padding:10px;border-radius:8px;border:n
 <div class="card"><small>Paper Balance</small><div class="big" id="bal">$1000.00</div>
 <div>Trades: <b id="trades">0</b> | Wins: <b id="wins">0</b> | Signals: <b id="open">0</b></div></div>
 <div class="card"><b>Settings</b>
-<div class="row"><div><label>Max per trade ($)</label><input id="maxtrade" type="number" value="20" oninput="draw()"></div>
-<div><label>Withdrawal fee ($)</label><input id="wdfee" type="number" value="1" step="0.1" oninput="draw()"></div>
+<div class="row"><div><label>Max per trade ($)</label><input id="maxtrade" type="number" value="100" oninput="draw()"></div>
 <div><label>Trading fee % (buy+sell)</label><input id="tradefee" type="number" value="0.2" step="0.05" oninput="draw()"></div></div>
-<small>Net Profit = (Gap% x Max Trade) - Trading Fee - Withdrawal Fee. Gaps over 5% dey hidden as fake/delisted.</small></div>
+<small>Net = (Gap% x Max) - Trading Fee - Coin Withdrawal Fee. BTC/ETH removed - dem fee na $3-$5, dem go chop all profit.</small></div>
 <div class="card"><b>Last Check: <span id="last">Waiting...</span></b> <span class="badge" id="status"></span>
 <br><small>Nearest 10 signals - Top 10 by Net Profit</small>
-<input id="search" placeholder="Search coin... e.g. BTC, SOL, PEPE" oninput="draw()">
+<input id="search" placeholder="Search coin... e.g. SOL, XRP, RUNE" oninput="draw()">
 <div id="gaps"></div></div>
 <script>
 let S=null;
@@ -118,16 +118,15 @@ document.getElementById('open').innerText=(S.open||[]).length;
 document.getElementById('last').innerText=S.last_check||'Waiting...';
 document.getElementById('status').innerText=S.status||''; draw();}catch(e){}}
 function draw(){if(!S)return;
-let maxTrade=parseFloat(document.getElementById('maxtrade').value)||20;
-let wd=parseFloat(document.getElementById('wdfee').value)||0;
+let maxTrade=parseFloat(document.getElementById('maxtrade').value)||100;
 let tf=parseFloat(document.getElementById('tradefee').value)||0.2;
 let q=(document.getElementById('search').value||'').toUpperCase();
-let rows=(S.gaps||[]).map(x=>{let gross=maxTrade*x.gap/100;let fee=maxTrade*tf/100+wd;let net=gross-fee;return {...x,gross,fee,net};});
+let rows=(S.gaps||[]).map(x=>{let gross=maxTrade*x.gap/100;let fee=maxTrade*tf/100+(x.wd||0);let net=gross-fee;return {...x,gross,fee,net};});
 rows.sort((a,b)=>b.net-a.net);
 let top=rows.filter(x=>!q||x.pair.includes(q)).slice(0,10);
-let h='<table><tr><th>Coin</th><th>Buy At</th><th>Sell At</th><th>Gap %</th><th>Gross</th><th>Fees</th><th>Net Profit</th></tr>';
-top.forEach(x=>{let cls=x.net>0?'good':'bad';h+=`<tr><td><b>${x.pair}</b></td><td class="buy">${x.buy} @ $${x.low}</td><td class="sell">${x.sell} @ $${x.high}</td><td><b>${x.gap}%</b></td><td>$${x.gross.toFixed(2)}</td><td>$${x.fee.toFixed(2)}</td><td class="${cls}">$${x.net.toFixed(2)}</td></tr>`;});
-h+='</table><small>Green Net = profitable after fees. Red Net = fees chop am, skip am.</small>';
+let h='<table><tr><th>Coin</th><th>Buy At</th><th>Sell At</th><th>Gap %</th><th>Gross</th><th>WD Fee</th><th>Net Profit</th></tr>';
+top.forEach(x=>{let cls=x.net>0?'good':'bad';h+=`<tr><td><b>${x.pair}</b></td><td class="buy">${x.buy} @ $${x.low}</td><td class="sell">${x.sell} @ $${x.high}</td><td><b>${x.gap}%</b></td><td>$${x.gross.toFixed(2)}</td><td>$${(x.wd||0).toFixed(2)}</td><td class="${cls}">$${x.net.toFixed(2)}</td></tr>`;});
+h+='</table><small>Green Net = profitable after fees. Cheapest to move: SOL $0.01, XRP $0.02, TRX $0.01, ALGO $0.01.</small>';
 document.getElementById('gaps').innerHTML=h;}
 load();setInterval(load,10000);
 </script></body></html>"""
