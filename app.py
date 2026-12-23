@@ -8,8 +8,7 @@ state = {"balance": 1000.0, "trades": [], "wins": 0, "open": [], "gaps": [], "pr
 _watcher_started = False
 _watcher_lock = threading.Lock()
 
-COINS = ["BTC","ETH","SOL","XRP","DOGE","ADA","AVAX","LINK","DOT","TRX","MATIC","LTC","BCH","ATOM","NEAR","APT","ARB","OP","PEPE","SHIB","UNI","FIL","HBAR","IMX","VET","ICP","FET","RNDR","MKR","AAVE","SUI","INJ","GRT","STX","RUNE","FLOKI","BONK","WIF","TIA","SEI","JUP","PYTH","ONDO","ORDI","CFX","SAND","MANA","AXS","GALA","CHZ","ENJ","FLOW","KAVA","ZIL","EOS","XTZ","THETA","ALGO","EGLD","KSM","LDO","CRV","SNX","COMP","YFI","BAL","SUSHI","1INCH","ZRX","BAT","ZEC","DASH","XMR","XLM","XEM","BTT","HOT","ONE","CELO","MINA","ROSE","AUDIO","GMT","APE","DYDX","GMX","LUNC","USTC","KLAY","WAVES","QTUM","ICX","OMG","STORJ","ANKR","IOST","SC","DGB","RVN","NEXO","KDA"]
-
+COINS = ["BTC","ETH","SOL","XRP","DOGE","ADA","AVAX","LINK","DOT","TRX","MATIC","LTC","BCH","ATOM","NEAR","APT","ARB","OP","PEPE","SHIB","UNI","FIL","HBAR","IMX","VET","ICP","FET","RNDR","MKR","AAVE","SUI","INJ","GRT","STX","RUNE","FLOKI","BONK","WIF","TIA","SEI","JUP","PYTH","ONDO","ORDI","CFX","SAND","MANA","AXS","GALA","CHZ","ENJ","FLOW","KAVA","ZIL","EOS","XTZ","THETA","ALGO","EGLD","KSM","LDO","CRV","SNX","COMP","YFI","BAL","SUSHI","1INCH","ZRX","BAT","ZEC","DASH","XMR","XLM","BTT","HOT","ONE","CELO","MINA","ROSE","AUDIO","GMT","APE","DYDX","GMX","LUNC","USTC","KLAY","WAVES","QTUM","ICX","OMG","STORJ","ANKR","IOST","SC","DGB","RVN","NEXO","KDA"]
 SYMBOLS = {c: {"binance": f"{c}USDT", "bitget": f"{c}USDT", "kucoin": f"{c}-USDT", "gateio": f"{c}_USDT", "okx": f"{c}-USDT"} for c in COINS}
 
 def one_fetch(ex, coin, sym):
@@ -30,8 +29,7 @@ def one_fetch(ex, coin, sym):
         if ex == "okx":
             r = requests.get(f"https://www.okx.com/api/v5/market/ticker?instId={sym}", headers=H, timeout=5).json()
             return coin, ex, float(r["data"][0]["last"])
-    except Exception:
-        pass
+    except Exception: pass
     return coin, ex, None
 
 def fetch_all():
@@ -62,11 +60,10 @@ def watcher():
                     low, high = p[buy_ex], p[sell_ex]
                     if low > 0:
                         gap = (high-low)/low*100
-                        gaps.append({"pair": f"{coin}/USDT", "gap": round(gap, 3), "buy": buy_ex, "sell": sell_ex, "low": low, "high": high, "profit_usd": round(1000*gap/100, 2)})
+                        gaps.append({"pair": f"{coin}/USDT", "gap": round(gap, 3), "buy": buy_ex, "sell": sell_ex, "low": low, "high": high})
             gaps.sort(key=lambda x: x["gap"], reverse=True)
-            state["gaps"] = gaps[:20]
+            state["gaps"] = gaps
             state["open"] = gaps
-            print("Checked", total, "top gap:", gaps[0] if gaps else None, flush=True)
         except Exception as e:
             print("Watcher error:", e, flush=True)
             state["status"] = f"Error: {e}"
@@ -86,12 +83,19 @@ h1{font-size:22px}.card{background:#1e293b;padding:14px;border-radius:12px;margi
 .big{font-size:30px;font-weight:bold}small{color:#94a3b8}
 table{width:100%;border-collapse:collapse;margin-top:8px}th,td{padding:8px 5px;text-align:left;border-bottom:1px solid #334155;font-size:13px}th{color:#94a3b8}
 .buy{color:#22c55e;font-weight:bold}.sell{color:#f87171;font-weight:bold}.badge{background:#22c55e;color:#000;padding:2px 8px;border-radius:20px;font-size:12px;font-weight:bold}
-input{width:100%;padding:10px;border-radius:8px;border:none;margin-top:8px}
+label{font-size:13px;color:#94a3b8}input{padding:10px;border-radius:8px;border:none;margin:4px 0 8px;width:100%;box-sizing:border-box}
+.row{display:flex;gap:10px}.row>div{flex:1}.good{color:#22c55e;font-weight:bold}.bad{color:#f87171;font-weight:bold}
 </style></head><body>
 <h1>Nester - Paper Trading</h1>
 <div class="card"><small>Paper Balance</small><div class="big" id="bal">$1000.00</div>
-<div>Trades: <b id="trades">0</b> | Wins: <b id="wins">0</b> | Gaps Found: <b id="open">0</b></div></div>
+<div>Trades: <b id="trades">0</b> | Wins: <b id="wins">0</b> | Signals: <b id="open">0</b></div></div>
+<div class="card"><b>Settings</b>
+<div class="row"><div><label>Max per trade ($)</label><input id="maxtrade" type="number" value="20" oninput="draw()"></div>
+<div><label>Withdrawal fee ($)</label><input id="wdfee" type="number" value="1" step="0.1" oninput="draw()"></div>
+<div><label>Trading fee % (buy+sell)</label><input id="tradefee" type="number" value="0.2" step="0.05" oninput="draw()"></div></div>
+<small>Net Profit = (Gap% x Max Trade) - Trading Fee - Withdrawal Fee</small></div>
 <div class="card"><b>Last Check: <span id="last">Waiting...</span></b> <span class="badge" id="status"></span>
+<br><small>Nearest 10 signals - Top 10 gaps, sorted by Net Profit</small>
 <input id="search" placeholder="Search coin... e.g. BTC, SOL, PEPE" oninput="draw()">
 <div id="gaps"></div></div>
 <script>
@@ -103,11 +107,22 @@ document.getElementById('wins').innerText=S.wins||0;
 document.getElementById('open').innerText=(S.open||[]).length;
 document.getElementById('last').innerText=S.last_check||'Waiting...';
 document.getElementById('status').innerText=S.status||''; draw();}catch(e){}}
-function draw(){if(!S)return; let q=(document.getElementById('search').value||'').toUpperCase();
-let g=(S.gaps||[]).filter(x=>!q||x.pair.includes(q));
-let h='<table><tr><th>Coin</th><th>Buy At</th><th>Sell At</th><th>Profit %</th><th>Profit on $1000</th></tr>';
-g.forEach(x=>{h+=`<tr><td><b>${x.pair}</b></td><td class="buy">${x.buy} @ $${x.low}</td><td class="sell">${x.sell} @ $${x.high}</td><td><b>${x.gap}%</b></td><td>$${x.profit_usd}</td></tr>`;});
-h+='</table><small>Top 20 gaps only. Buy low, sell high. Profit % = (Sell-Buy)/Buy x 100.</small>';
+function draw(){if(!S)return;
+let maxTrade=parseFloat(document.getElementById('maxtrade').value)||20;
+let wd=parseFloat(document.getElementById('wdfee').value)||0;
+let tf=parseFloat(document.getElementById('tradefee').value)||0.2;
+let q=(document.getElementById('search').value||'').toUpperCase();
+let rows=(S.gaps||[]).map(x=>{
+  let gross=maxTrade*x.gap/100;
+  let fee=maxTrade*tf/100 + wd;
+  let net=gross-fee;
+  return {...x, gross, fee, net};
+});
+rows.sort((a,b)=>b.net-a.net);
+let top=rows.filter(x=>!q||x.pair.includes(q)).slice(0,10);
+let h='<table><tr><th>Coin</th><th>Buy At</th><th>Sell At</th><th>Gap %</th><th>Gross</th><th>Fees</th><th>Net Profit</th></tr>';
+top.forEach(x=>{let cls=x.net>0?'good':'bad'; h+=`<tr><td><b>${x.pair}</b></td><td class="buy">${x.buy} @ $${x.low}</td><td class="sell">${x.sell} @ $${x.high}</td><td><b>${x.gap}%</b></td><td>$${x.gross.toFixed(2)}</td><td>$${x.fee.toFixed(2)}</td><td class="${cls}">$${x.net.toFixed(2)}</td></tr>`;});
+h+='</table><small>Green Net = profitable after fees. Red Net = fees chop am, skip am.</small>';
 document.getElementById('gaps').innerHTML=h;}
 load();setInterval(load,10000);
 </script></body></html>"""
